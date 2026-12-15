@@ -71,6 +71,20 @@
   }
   if (role && dependent.length) { role.addEventListener('change', syncRole); syncRole(); }
 
+  /* Let reporters specify a custom incident type when they choose Other */
+  var incidentType = document.getElementById('type');
+  var customTypeField = document.getElementById('custom-type-field');
+  var customTypeInput = document.getElementById('custom_type');
+  if (incidentType && customTypeField && customTypeInput) {
+    function syncCustomType() {
+      var show = incidentType.value === 'Other';
+      customTypeField.hidden = !show;
+      customTypeInput.required = show;
+      if (!show) customTypeInput.value = '';
+    }
+    incidentType.addEventListener('change', syncCustomType);
+    syncCustomType();
+  }
 
   /* Show / hide password: every password field gets an eye button */
   var EYE = '<svg class="pw-eye" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';

@@ -4,7 +4,7 @@ declare(strict_types=1);
 $settings = settings();
 $isGuard = $user['role'] === 'security'; // guards may not know who the person is, so those fields are optional
 $errors = [];
-$v = ['student_name' => '', 'student_no' => '', 'department' => '', 'type' => '', 'date' => '', 'location' => '', 'description' => '', 'person_description' => '', 'location_id' => '', 'sub_location' => ''];
+$v = ['student_name' => '', 'student_no' => '', 'department' => '', 'type' => '', 'custom_type' => '', 'date' => '', 'location' => '', 'description' => '', 'person_description' => '', 'location_id' => '', 'sub_location' => ''];
 
 if (!is_post() && campus_location(g('loc'))) {
     // Opened from a QR code on campus: start with that place already chosen.
@@ -27,8 +27,18 @@ if (is_post()) {
     if (($isGuard ? $v['department'] !== '' : true) && !in_array($v['department'], $settings['departments'], true)) {
         $errors['department'] = 'Choose a department.';
     }
+    $reportedType = '';
     if (!in_array($v['type'], $settings['violation_types'], true)) {
         $errors['type'] = 'Choose the type of violation.';
+    } elseif ($v['type'] === 'Other') {
+        $customType = trim($v['custom_type']);
+        if (mb_strlen($customType) < 2 || mb_strlen($customType) > 80) {
+            $errors['custom_type'] = 'Enter a custom type (2–80 characters).';
+        } else {
+            $reportedType = $customType;
+        }
+    } else {
+        $reportedType = $v['type'];
     }
     $d = DateTime::createFromFormat('Y-m-d', $v['date']);
     if (!$d || $d->format('Y-m-d') !== $v['date']) {
@@ -66,12 +76,12 @@ if (is_post()) {
 
     if (!$errors) {
         $attachments = store_uploads($files);
-        $case = db_mutate('cases', function (array &$rows) use ($v, $user, $attachments, $urgent) {
+        $case = db_mutate('cases', function (array &$rows) use ($v, $reportedType, $user, $attachments, $urgent) {
             $id = next_id($rows);
             $case = [
                 'id' => $id, 'ref' => sprintf('VR-%s-%04d', date('Y'), $id), 'reporter_id' => $user['id'],
                 'reporter_name' => $user['name'], 'reporter_role' => $user['role'], 'student_name' => $v['student_name'], 'student_no' => strtoupper($v['student_no']),
-                'department' => $v['department'], 'type' => $v['type'], 'date' => $v['date'], 'location' => $v['location'],
+                'department' => $v['department'], 'type' => $reportedType, 'date' => $v['date'], 'location' => $v['location'],
                 'description' => $v['description'], 'attachments' => $attachments, 'status' => 'pending',
                 'person_description' => $v['person_description'], 'location_id' => $v['location_id'], 'sub_location' => $v['sub_location'], 'urgent' => $urgent, 'sanction' => '', 'reporter_message' => '',
                 'findings' => '', 'recommendation' => '', 'resolved_at' => null, 'ack' => [],
@@ -136,6 +146,11 @@ if ($errors) {
         <?php endforeach; ?>
       </select>
       <?= field_error($errors, 'type') ?>
+      <div class="field" id="custom-type-field" <?= $v['type'] === 'Other' ? '' : 'hidden' ?>>
+        <label for="custom_type">Specify the type</label>
+        <input type="text" id="custom_type" name="custom_type" value="<?= e($v['custom_type']) ?>" maxlength="80" <?= $v['type'] === 'Other' ? 'required' : '' ?>>
+        <?= field_error($errors, 'custom_type') ?>
+      </div>
     </div>
     <div class="field">
       <label for="date">Date of incident</label>

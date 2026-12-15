@@ -140,7 +140,6 @@ function layout_start(string $title, string $subtitle = '', string $actions = ''
   <div class="main">
     <header class="topbar">
       <button type="button" class="icon-btn menu-btn" id="menu-btn" aria-label="Open menu" aria-controls="sidebar"><?= icon('menu') ?></button>
-      <span class="topbar-title"><?= e(CAMPUS_NAME) ?></span>
       <div class="topbar-user">
         <button type="button" class="icon-btn theme-btn" aria-label="Switch to dark mode" aria-pressed="false"><?= icon('moon', 'icon ic-moon') ?><?= icon('sun', 'icon ic-sun') ?></button>
         <?php if (true): ?>
