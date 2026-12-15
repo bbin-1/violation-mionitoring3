@@ -2,13 +2,13 @@
 declare(strict_types=1);
 
 /**
- * Core helpers: constants, storage (JSON files), auth, CSRF, flash, sorting, paging.
- * Storage is isolated in db_read() / db_mutate() so a real database can replace it later.
+ * Core helpers: SQLite storage, auth, CSRF, flash, sorting and paging.
  */
 
 define('ROOT', __DIR__);
 define('DATA_DIR', ROOT . '/data');
 define('UPLOAD_DIR', ROOT . '/uploads');
+define('DATABASE_PATH', getenv('VMS_DATABASE_PATH') ?: dirname(ROOT) . '/' . basename(ROOT) . '.sqlite');
 // Data files are .php files that start with this guard, so a browser can never read them.
 define('DATA_GUARD', "<?php http_response_code(404); exit; ?>\n");
 
@@ -120,37 +120,115 @@ function take_flashes(): array
 
 /* ---------- Storage ---------- */
 
-function db_read(string $name): array
+function database(): PDO
 {
-    $path = DATA_DIR . "/$name.php";
-    if (!is_file($path)) {
-        return [];
+    static $pdo;
+    if ($pdo instanceof PDO) {
+        return $pdo;
     }
-    $raw = (string)file_get_contents($path);
-    if (str_starts_with($raw, DATA_GUARD)) {
-        $raw = substr($raw, strlen(DATA_GUARD));
+
+    $directory = dirname(DATABASE_PATH);
+    if (!is_dir($directory) && !mkdir($directory, 0770, true) && !is_dir($directory)) {
+        throw new RuntimeException('Unable to create the SQLite database directory: ' . $directory);
     }
-    $data = json_decode($raw, true);
-    return is_array($data) ? $data : [];
+
+    $oldUmask = umask(0077);
+    try {
+        $pdo = new PDO('sqlite:' . DATABASE_PATH);
+    } finally {
+        umask($oldUmask);
+    }
+    $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $pdo->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
+    if (!chmod(DATABASE_PATH, 0600)) {
+        throw new RuntimeException('Unable to secure the SQLite database file: ' . DATABASE_PATH);
+    }
+    $pdo->exec('PRAGMA busy_timeout = 5000');
+    $pdo->exec('PRAGMA journal_mode = WAL');
+    $pdo->exec('CREATE TABLE IF NOT EXISTS app_data (name TEXT PRIMARY KEY, payload TEXT NOT NULL)');
+    $pdo->exec('CREATE TABLE IF NOT EXISTS app_meta (name TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    import_legacy_data($pdo);
+    return $pdo;
 }
 
-/** Read, change and save one data file under an exclusive lock. $fn receives the data by reference. */
+function import_legacy_data(PDO $pdo): void
+{
+    $pdo->exec('BEGIN IMMEDIATE');
+    try {
+        $check = $pdo->prepare('SELECT value FROM app_meta WHERE name = ?');
+        $check->execute(['legacy_json_imported']);
+        if ($check->fetchColumn() !== false) {
+            $pdo->exec('COMMIT');
+            return;
+        }
+
+        $save = $pdo->prepare('INSERT INTO app_data (name, payload) VALUES (?, ?)');
+        foreach (glob(DATA_DIR . '/*.php') ?: [] as $path) {
+            $name = pathinfo($path, PATHINFO_FILENAME);
+            if (!preg_match('/^[a-z][a-z0-9_]*$/D', $name)) {
+                continue;
+            }
+            $raw = file_get_contents($path);
+            if ($raw === false) {
+                throw new RuntimeException('Unable to read legacy data file: ' . $path);
+            }
+            if (str_starts_with($raw, DATA_GUARD)) {
+                $raw = substr($raw, strlen(DATA_GUARD));
+            }
+            $data = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+            if (!is_array($data)) {
+                throw new UnexpectedValueException('Legacy data file must contain a JSON array or object: ' . $path);
+            }
+            $payload = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+            $save->execute([$name, $payload]);
+        }
+        $mark = $pdo->prepare('INSERT INTO app_meta (name, value) VALUES (?, ?)');
+        $mark->execute(['legacy_json_imported', now()]);
+        $pdo->exec('COMMIT');
+    } catch (Throwable $e) {
+        $pdo->exec('ROLLBACK');
+        throw $e;
+    }
+}
+
+function db_read(string $name): array
+{
+    $stmt = database()->prepare('SELECT payload FROM app_data WHERE name = ?');
+    $stmt->execute([$name]);
+    $payload = $stmt->fetchColumn();
+    if ($payload === false) {
+        return [];
+    }
+    $data = json_decode($payload, true, 512, JSON_THROW_ON_ERROR);
+    if (!is_array($data)) {
+        throw new UnexpectedValueException('Stored data must be a JSON array or object: ' . $name);
+    }
+    return $data;
+}
+
+/** Read and update one collection atomically. $fn receives the data by reference. */
 function db_mutate(string $name, callable $fn)
 {
-    $lock = fopen(DATA_DIR . '/.lock', 'c');
-    flock($lock, LOCK_EX);
+    $pdo = database();
+    $pdo->exec('BEGIN IMMEDIATE');
     try {
-        $data = db_read($name);
+        $stmt = $pdo->prepare('SELECT payload FROM app_data WHERE name = ?');
+        $stmt->execute([$name]);
+        $payload = $stmt->fetchColumn();
+        $data = $payload === false ? [] : json_decode($payload, true, 512, JSON_THROW_ON_ERROR);
+        if (!is_array($data)) {
+            throw new UnexpectedValueException('Stored data must be a JSON array or object: ' . $name);
+        }
         $result = $fn($data);
-        $path = DATA_DIR . "/$name.php";
-        $json = DATA_GUARD . json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        file_put_contents($path . '.tmp', $json);
-        rename($path . '.tmp', $path);
-    } finally {
-        flock($lock, LOCK_UN);
-        fclose($lock);
+        $payload = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        $save = $pdo->prepare('INSERT INTO app_data (name, payload) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET payload = excluded.payload');
+        $save->execute([$name, $payload]);
+        $pdo->exec('COMMIT');
+        return $result;
+    } catch (Throwable $e) {
+        $pdo->exec('ROLLBACK');
+        throw $e;
     }
-    return $result;
 }
 
 function next_id(array $rows): int
